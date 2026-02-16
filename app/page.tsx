@@ -11,8 +11,10 @@ type UploadedImage = {
   url: string;
   type: "logo" | "product";
   name: string;
-  source: "cloud" | "local";
+  source: "cloud" | "local" | "generated";
 };
+
+type ProductImageMode = "upload" | "generate";
 
 type Scenario = {
   id: string;
@@ -27,13 +29,31 @@ type RecommendedPalette = {
   colors: BrandColors;
 };
 
+type DetailSection = {
+  label: string;
+  content: string;
+};
+
 type GeneratedEmailContent = {
   subjectLine: string;
   preheader: string;
   headline: string;
+  heroSubtitle: string;
   body: string;
+  detailSections: DetailSection[];
   ctaLabel: string;
   ctaUrl: string;
+  closingLine: string;
+};
+
+type ContentPlan = {
+  campaignAngle: string;
+  targetReader: string;
+  corePromise: string;
+  proofPoints: string[];
+  toneWords: string[];
+  ctaStrategy: string;
+  avoidPhrases: string[];
 };
 
 /* ── Constants ─────────────────────────────────────────── */
@@ -77,6 +97,11 @@ const scenarios: Scenario[] = [
 export default function HomePage() {
   const [prompt, setPrompt] = useState(starterPrompt);
   const [images, setImages] = useState<UploadedImage[]>([]);
+  const [productImageMode, setProductImageMode] =
+    useState<ProductImageMode>("upload");
+  const [productReferenceFile, setProductReferenceFile] = useState<File | null>(
+    null
+  );
   const [html, setHtml] = useState("");
   const [recommendedPalettes, setRecommendedPalettes] = useState<
     RecommendedPalette[]
@@ -85,6 +110,7 @@ export default function HomePage() {
     useState<RecommendedPalette | null>(null);
   const [generatedContent, setGeneratedContent] =
     useState<GeneratedEmailContent | null>(null);
+  const [contentPlan, setContentPlan] = useState<ContentPlan | null>(null);
   const [refinement, setRefinement] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<"desktop" | "mobile">(
@@ -262,43 +288,133 @@ export default function HomePage() {
     setError("");
 
     try {
+      if (type === "product" && productImageMode === "generate") {
+        setProductReferenceFile(file);
+        setImages((prev) => [
+          ...prev.filter((image) => image.type !== type),
+          {
+            url: URL.createObjectURL(file),
+            type,
+            name: file.name,
+            source: "local"
+          }
+        ]);
+        setStatus(
+          "Reference image ready. AI prompt + final product image will be generated when you click Generate Email."
+        );
+        return;
+      }
+
       const uploaded = await uploadFile(file, type);
       setImages((prev) => [
         ...prev.filter((image) => image.type !== type),
         uploaded
       ]);
+      if (type === "product") {
+        setProductReferenceFile(null);
+      }
       const label = type === "logo" ? "Logo" : "Product image";
       setStatus(
         uploaded.source === "cloud"
           ? `${label} uploaded.`
           : `${label} added locally (cloud upload unavailable).`
       );
-    } catch {
-      setError("Image upload failed. Please try again.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Image upload failed. Please try again."
+      );
       setStatus("");
     }
+  }
+
+  async function generateProductImage(file: File, emailPrompt: string) {
+    const trimmedPrompt = emailPrompt.trim();
+    if (!trimmedPrompt) {
+      throw new Error("Please enter the email prompt before generating an image.");
+    }
+
+    const formData = new FormData();
+    formData.set("file", file);
+    formData.set("prompt", trimmedPrompt);
+
+    const response = await fetch("/api/product-image", {
+      method: "POST",
+      body: formData
+    });
+
+    if (!response.ok) {
+      let errorText = "AI image generation failed.";
+      try {
+        const errorData = (await response.json()) as {
+          error?: string;
+          detail?: string;
+        };
+        errorText = [errorData.error, errorData.detail].filter(Boolean).join(" ");
+      } catch {
+        // Keep default message.
+      }
+      throw new Error(errorText);
+    }
+
+    const data = (await response.json()) as { url?: string };
+    if (!data.url) {
+      throw new Error("No generated image URL was returned.");
+    }
+
+    return {
+      url: data.url,
+      type: "product",
+      name: `${file.name.replace(/\.[^/.]+$/, "")}-generated.png`,
+      source: "generated"
+    } satisfies UploadedImage;
   }
 
   async function onGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isGenerating) return;
 
-    const hasLocalOnlyImages = images.some((image) => image.source === "local");
-    setStatus(
-      hasLocalOnlyImages
-        ? "Generating email (some images are local only)."
-        : "Generating your email…"
-    );
     setError("");
     setIsGenerating(true);
 
     try {
+      let imagesForGeneration = images;
+
+      if (productImageMode === "generate") {
+        if (!productReferenceFile) {
+          throw new Error(
+            "Upload a product reference image before generating the email."
+          );
+        }
+
+        setStatus("Improving image prompt and generating product image…");
+        const generatedProductImage = await generateProductImage(
+          productReferenceFile,
+          prompt
+        );
+        imagesForGeneration = [
+          ...images.filter((image) => image.type !== "product"),
+          generatedProductImage
+        ];
+        setImages(imagesForGeneration);
+      }
+
+      const hasLocalOnlyImages = imagesForGeneration.some(
+        (image) => image.source === "local"
+      );
+      setStatus(
+        hasLocalOnlyImages
+          ? "Generating email (some images are local only)."
+          : "Generating your email…"
+      );
+
       const response = await fetch("/api/generate", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           prompt,
-          images,
+          images: imagesForGeneration,
           template: "promotional"
         })
       });
@@ -310,6 +426,7 @@ export default function HomePage() {
         selectedPalette?: BrandColors;
         selectedPaletteName?: string;
         selectedPaletteRationale?: string;
+        contentPlan?: ContentPlan;
         generatedContent?: GeneratedEmailContent;
         meta?: {
           provider?: string;
@@ -333,6 +450,7 @@ export default function HomePage() {
           : []
       );
       setGeneratedContent(data.generatedContent ?? null);
+      setContentPlan(data.contentPlan ?? null);
 
       if (
         data.selectedPalette &&
@@ -571,20 +689,49 @@ export default function HomePage() {
                       className="hidden"
                     />
                   </label>
-                  <label className="upload-zone flex cursor-pointer flex-col items-center gap-1 px-3 py-3 text-center text-xs transition">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="opacity-50">
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                      <circle cx="8.5" cy="8.5" r="1.5" />
-                      <polyline points="21,15 16,10 5,21" />
-                    </svg>
-                    <span>Product image</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(event) => onImageChange(event, "product")}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="space-y-2">
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2">
+                      <p className="mb-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                        Product image mode
+                      </p>
+                      <div className="flex flex-col gap-1 text-[11px] text-[var(--ink)]">
+                        <label className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={productImageMode === "upload"}
+                            onChange={() => setProductImageMode("upload")}
+                          />
+                          Upload your own
+                        </label>
+                        <label className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={productImageMode === "generate"}
+                            onChange={() => setProductImageMode("generate")}
+                          />
+                          Generate
+                        </label>
+                      </div>
+                    </div>
+                    <label className="upload-zone flex cursor-pointer flex-col items-center gap-1 px-3 py-3 text-center text-xs transition">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="opacity-50">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <polyline points="21,15 16,10 5,21" />
+                      </svg>
+                      <span>
+                        {productImageMode === "generate"
+                          ? "Reference image (AI will enhance)"
+                          : "Product image"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(event) => onImageChange(event, "product")}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 {/* Attached images preview */}
@@ -697,6 +844,7 @@ export default function HomePage() {
             {/* AI details (collapsible) */}
             {(selectedPalette ||
               recommendedPalettes.length > 0 ||
+              contentPlan ||
               generatedContent) && (
               <section
                 className="animate-slide-up"
@@ -779,6 +927,35 @@ export default function HomePage() {
                       </div>
                     )}
 
+                    {contentPlan && (
+                      <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-3 text-[11px] text-[var(--ink-muted)]">
+                        <p>
+                          <span className="font-semibold text-[var(--ink)]">
+                            Angle:
+                          </span>{" "}
+                          {contentPlan.campaignAngle}
+                        </p>
+                        <p>
+                          <span className="font-semibold text-[var(--ink)]">
+                            Audience:
+                          </span>{" "}
+                          {contentPlan.targetReader}
+                        </p>
+                        <p>
+                          <span className="font-semibold text-[var(--ink)]">
+                            Promise:
+                          </span>{" "}
+                          {contentPlan.corePromise}
+                        </p>
+                        <p>
+                          <span className="font-semibold text-[var(--ink)]">
+                            Tone:
+                          </span>{" "}
+                          {contentPlan.toneWords.join(", ")}
+                        </p>
+                      </div>
+                    )}
+
                     {generatedContent && (
                       <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-3 text-[11px] text-[var(--ink-muted)]">
                         <p>
@@ -799,12 +976,32 @@ export default function HomePage() {
                           </span>{" "}
                           {generatedContent.headline}
                         </p>
+                        {generatedContent.heroSubtitle && (
+                          <p>
+                            <span className="font-semibold text-[var(--ink)]">
+                              Subtitle:
+                            </span>{" "}
+                            {generatedContent.heroSubtitle}
+                          </p>
+                        )}
                         <p>
                           <span className="font-semibold text-[var(--ink)]">
                             Body:
                           </span>{" "}
                           {generatedContent.body}
                         </p>
+                        {generatedContent.detailSections?.length > 0 && (
+                          <div className="mt-1 space-y-1 border-t border-[var(--border)] pt-1.5">
+                            {generatedContent.detailSections.map((section) => (
+                              <p key={section.label}>
+                                <span className="font-semibold text-[var(--ink)]">
+                                  {section.label}:
+                                </span>{" "}
+                                {section.content}
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         <p>
                           <span className="font-semibold text-[var(--ink)]">
                             CTA:
@@ -812,6 +1009,14 @@ export default function HomePage() {
                           {generatedContent.ctaLabel} (
                           {generatedContent.ctaUrl})
                         </p>
+                        {generatedContent.closingLine && (
+                          <p>
+                            <span className="font-semibold text-[var(--ink)]">
+                              Closing:
+                            </span>{" "}
+                            {generatedContent.closingLine}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>

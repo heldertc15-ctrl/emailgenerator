@@ -33,9 +33,12 @@ function buildFallbackContent(prompt: string): GeneratedEmailContent {
     subjectLine: `New offer: ${trimmedPrompt.slice(0, 48)}`,
     preheader: "Fresh savings are live now. Shop before this offer ends.",
     headline: trimmedPrompt,
+    heroSubtitle: "",
     body: "Discover this limited-time promotion, crafted to help you get the best value right now. Tap below to explore details and claim your offer.",
+    detailSections: [],
     ctaLabel: defaultCtaLabel,
-    ctaUrl: "https://example.com"
+    ctaUrl: "https://example.com",
+    closingLine: ""
   };
 }
 

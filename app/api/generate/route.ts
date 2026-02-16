@@ -4,9 +4,33 @@ import { buildFallbackHtml, buildFallbackRecommendations } from "@/lib/email-fal
 
 type GenerateRequest = {
   prompt?: string;
-  images?: Array<{ url: string; type: string }>;
+  images?: Array<{
+    url: string;
+    type: string;
+    source?: "cloud" | "local" | "generated";
+  }>;
   template?: string;
 };
+
+function ensureProductImageInHtml(html: string, productImageUrl: string | null): string {
+  if (!productImageUrl) return html;
+  if (html.includes(productImageUrl)) return html;
+
+  const productBlock = `
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+    <tr>
+      <td align="center" style="padding:0 0 20px 0;">
+        <img src="${productImageUrl}" alt="Product image" width="600" height="400" style="display:block;width:100%;max-width:600px;height:auto;border:0;outline:none;text-decoration:none;" />
+      </td>
+    </tr>
+  </table>`;
+
+  if (/<body[^>]*>/i.test(html)) {
+    return html.replace(/<body[^>]*>/i, (match) => `${match}${productBlock}`);
+  }
+
+  return `${productBlock}\n${html}`;
+}
 
 export async function POST(request: Request) {
   try {
@@ -17,6 +41,8 @@ export async function POST(request: Request) {
     }
 
     const images = Array.isArray(body.images) ? body.images : [];
+    const productImageUrl =
+      images.find((image) => image.type === "product")?.url ?? null;
 
     let aiResult = null;
     try {
@@ -27,14 +53,19 @@ export async function POST(request: Request) {
     }
 
     if (aiResult) {
+      const htmlWithGuaranteedProductImage = ensureProductImageInHtml(
+        aiResult.html,
+        productImageUrl
+      );
       console.info(`[api/generate] Used OpenAI model=${process.env.OPENAI_MODEL ?? "gpt-5.1"}`);
       return NextResponse.json({
         success: true,
-        html: aiResult.html,
+        html: htmlWithGuaranteedProductImage,
         recommendedPalettes: aiResult.recommendedPalettes,
         selectedPalette: aiResult.selectedPalette,
         selectedPaletteName: aiResult.selectedPaletteName,
         selectedPaletteRationale: aiResult.selectedPaletteRationale,
+        contentPlan: aiResult.contentPlan,
         generatedContent: aiResult.generatedContent,
         meta: {
           provider: "openai",
